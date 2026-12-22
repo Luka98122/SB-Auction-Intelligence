@@ -4,7 +4,7 @@
 set -e
 
 # Colors for better readability
-GREEN='\033[0,32m'
+GREEN='\033[0;32m'
 NC='\033[0m' # No Color
 
 echo -e "${GREEN}Starting Docker Engine Installation...${NC}"

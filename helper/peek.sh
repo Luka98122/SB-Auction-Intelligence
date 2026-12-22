@@ -1,27 +1,15 @@
 #!/bin/bash
+# Show stored sales. Usage: helper/peek.sh [count] [random]
+set -euo pipefail
+cd "$(dirname "$0")/.."
+set -a; source .env; set +a
 
-# Load variables from .env
-export $(grep -v '^#' .env | xargs)
+LIMIT=${1:-15}
+[[ "$LIMIT" =~ ^[0-9]+$ ]] || { echo "Usage: $0 [count] [random]" >&2; exit 1; }
+ORDER="end_time DESC"
+[[ "${2:-}" == rand* ]] && ORDER="RAND()"
 
-# Set defaults
-LIMIT=${1:-15} # Default to 15 if $1 is empty
-SORT_BY="end_time DESC"
-
-# Check for random flag
-if [[ "$2" == "rand" || "$2" == "random" ]]; then
-    SORT_BY="RAND()"
-    echo "--- Sampling $LIMIT random items ---"
-else
-    echo "--- Showing latest $LIMIT items ---"
-fi
-
-QUERY="SELECT 
-    final_price, 
-    RIGHT(buyer_uuid, 16) AS buyer_tail, 
-    LENGTH(item_bytes) AS bytes_len, 
-    RIGHT(auction_uuid, 10) AS auction_tail 
-FROM auctions 
-ORDER BY $SORT_BY 
-LIMIT $LIMIT;"
-
-docker exec -it skyblock_mysql mysql -u $MYSQL_USER -p$MYSQL_PASSWORD $MYSQL_DATABASE -e "$QUERY"
+docker exec -i -e MYSQL_PWD="$MYSQL_PASSWORD" skyblock_mysql \
+    mysql -u "$MYSQL_USER" "$MYSQL_DATABASE" --table -e "
+SELECT final_price, end_time, LENGTH(item_bytes) AS bytes_len, RIGHT(auction_uuid, 10) AS auction_tail
+FROM auctions ORDER BY $ORDER LIMIT $LIMIT;"
