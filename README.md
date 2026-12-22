@@ -30,7 +30,7 @@ Trained on 25â€“30 April 2026, tuned on the next day, tested on the last day (1â
 - **Cheap items.** Counting every sale, typical error is 5.4%. Below 10k coins, prices are close to arbitrary and no method here is useful.
 - **Very expensive items.** Above 100m coins the recent median does slightly better than the model (3.3% against 3.7%).
 - **Sales that aren't really sales.** The test day includes a Yeti Sword sold for 18 coins. Nothing about the item explains that.
-- **Time.** The market moves. The model starts from recent prices, so it needs recent data; the published dataset covers eight days, with a four-hour gap on 1 May.
+- **Time.** The market moves. The model starts from recent prices, so it needs recent data; the published dataset covers eight days, with a four-hour gap on 1 May. A server has been collecting around the clock since 22 December 2026 for a longer one.
 
 </details>
 
@@ -42,6 +42,7 @@ Trained on 25â€“30 April 2026, tuned on the next day, tested on the last day (1â
 flowchart LR
     A[Hypixel API] -->|every minute| B[scraper.py]
     B --> C[(MySQL)]
+    C -->|every day| J[Discord recap]
     C -->|sbai export| D[Parquet]
     D --> E[Decode items]
     E --> F[Item features]
@@ -99,18 +100,35 @@ cp .env.example .env    # set your own passwords
 ./build.sh              # first run; use ./run.sh after that
 ```
 
+Hypixel publishes the last minute of sales, then replaces it with the next minute's. Batches don't overlap, so a missed one is gone for good. The scraper follows Hypixel's own timestamps instead of a fixed timer, and records every batch it gets so gaps show up.
+
+Expect very roughly 130,000 to 200,000 sales a day. The scraper pauses when the disk has less than `MIN_FREE_GB` left (20 by default).
+
 | Command | What it does |
 |---|---|
 | `helper/peek.sh 20` | Show the latest 20 sales (add `random` for a random 20) |
 | `helper/size.sh` | Show how many sales are stored and how much disk they use |
 | `sbai export` | Copy the database to `data/` for training (`pip install -e ".[scraper]"` first, and load `.env` with `set -a; source .env`) |
 
-To export from a different machine, set `DB_BIND=0.0.0.0` in the server's `.env` and `DB_HOST` on yours.
+To export from a different machine, set `DB_BIND=0.0.0.0` in the server's `.env` and `DB_HOST` on yours. If port 3306 is taken, change `DB_PORT`.
+
+### Daily recap on Discord
+
+Once a day, the scraper can post how it's doing: whether it's running, the share of minutes it caught, sales scraped, disk space left, coins traded, the biggest sale and the most sold items.
+
+Create a webhook in Discord (channel settings, Integrations, Webhooks), then run this. It asks for the URL, saves it to `.env`, and posts a recap straight away as a test.
+
+```bash
+helper/set-webhook.sh
+```
+
+It posts at 08:00 UTC; set `RECAP_HOUR_UTC` to change that. To see one without posting it, run `docker compose exec recap python recap.py --print`.
 
 ## Project layout
 
 ```text
 src/scraper.py       Polls the API and stores sales in MySQL
+src/recap.py         Posts the daily Discord recap
 src/sbai/
   nbt.py             Reads Minecraft's binary item format
   features.py        Turns an item into features
