@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Beat the model: guess SkyBlock auction prices · Luka Marković</title>
+<meta name="description" content="Real Hypixel SkyBlock items, real sale prices. Guess what each one sold for and see whether you get closer than a model trained on a million auctions.">
+<link rel="canonical" href="https://luka98122.com/projects/skyblock/">
+<meta property="og:title" content="Can you price SkyBlock items better than my model?">
+<meta property="og:description" content="Five real auctions. Guess what each item sold for, then see how close the model got.">
+<meta property="og:url" content="https://luka98122.com/projects/skyblock/">
+<meta name="theme-color" content="#0b0b0c">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=VT323&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <nav class="crumbs" aria-label="Breadcrumb"><a href="/">luka98122</a><span>/</span><a href="/projects">projects</a><span>/</span><b aria-current="page">skyblock</b></nav>
+    <a class="src" href="https://github.com/Luka98122/SB-Auction-Intelligence" rel="noopener">Source on GitHub</a>
+  </header>
+
+  <h1>What did it <em>sell for?</em></h1>
+  <p class="lede">Five real Hypixel SkyBlock auctions. Guess each price, and see if you land closer than a model trained on a week of sales. It never saw these ones.</p>
+
+  <main class="game" id="game">
+    <div class="tip" id="tip" aria-live="polite"><p class="loading">Loading items…</p></div>
+
+    <section class="side">
+      <div class="score"><span id="round">Round 1 of 5</span><span id="tally">You 0 · Model 0</span></div>
+
+      <form id="guess" autocomplete="off">
+        <label for="price">Your guess, in coins</label>
+        <div class="field">
+          <input id="price" inputmode="text" placeholder="e.g. 2.5m or 800k" aria-describedby="echo" disabled>
+          <button class="btn" id="submit" disabled>Guess</button>
+        </div>
+        <p id="echo" class="echo" role="status">Use k, m or b for thousands, millions or billions.</p>
+      </form>
+
+      <div id="result" class="result" hidden>
+        <p class="verdict" id="verdict" tabindex="-1"></p>
+        <div class="scale" id="scale" aria-hidden="true"></div>
+        <dl id="numbers"></dl>
+        <button class="btn" id="next">Next item</button>
+      </div>
+    </section>
+  </main>
+
+  <section class="about">
+    <h2>How the model prices an item</h2>
+    <div class="cols">
+      <div><h3>1. Read the item</h3><p>Each auction holds a compressed copy of the item. The model gets everything in it: enchantments, stars, gems, pet level, held item, and the stats in the description.</p></div>
+      <div><h3>2. Check the market</h3><p>It looks up what the closest matches sold for recently. It only uses sales that had already ended, the way you would have to.</p></div>
+      <div><h3>3. Adjust</h3><p>Gradient-boosted trees then work out how far this exact item should sit above or below that recent price.</p></div>
+    </div>
+
+    <h2>How close it gets</h2>
+    <p class="note">Half of its guesses land within this much of the real price. All three were scored on the same 128,900 or so sales of 100k coins and up, from the last day of the dataset, after training only on the days before.</p>
+    <table>
+      <thead><tr><th scope="col">Method</th><th scope="col">Typical error</th><th scope="col">Within 10%</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">My first model</th><td><span class="bar" style="--w:12.8"></span>12.8%</td><td>42%</td></tr>
+        <tr><th scope="row">Recent price of similar items</th><td><span class="bar" style="--w:5.6"></span>5.6%</td><td>63%</td></tr>
+        <tr class="hit"><th scope="row">This model</th><td><span class="bar" style="--w:4.5"></span>4.5%</td><td>69%</td></tr>
+      </tbody>
+    </table>
+    <p class="note">The items in the game are random picks, one per kind of item, so rare ones come up more than they do on the real auction house. Prices are from 1–2 May 2026.</p>
+  </section>
+
+  <footer>Not affiliated with Hypixel or Mojang. <a href="https://www.kaggle.com/datasets/luka98122/hypixel-skyblock-bin-auctions/data" rel="noopener">Dataset on Kaggle</a></footer>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,33 +1,40 @@
-version: '3.8'
-
 services:
   db:
     image: mysql:8.0
     container_name: skyblock_mysql
-    restart: always
+    restart: unless-stopped
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
       MYSQL_DATABASE: ${MYSQL_DATABASE}
       MYSQL_USER: ${MYSQL_USER}
       MYSQL_PASSWORD: ${MYSQL_PASSWORD}
     ports:
-      - "3306:3306"
+      # Local only by default. Set DB_BIND=0.0.0.0 in .env to reach it from another machine.
+      - "${DB_BIND:-127.0.0.1}:3306:3306"
     volumes:
       - db_data:/var/lib/mysql
-      # This line runs your SQL setup script automatically on the first start:
-      - ./scripts/init.sql:/docker-entrypoint-initdb.d/init.sql
+      # Runs once, when the volume is first created.
+      - ./scripts/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      # -h 127.0.0.1: the temporary server used during setup only listens on a socket.
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u$$MYSQL_USER -p$$MYSQL_PASSWORD --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
 
   scraper:
     build: .
+    image: sb-auction-intelligence-scraper
     container_name: skyblock_python_scraper
+    restart: unless-stopped
     depends_on:
-      - db
+      db:
+        condition: service_healthy
     environment:
-      - DB_HOST=db
-      - DB_USER=${MYSQL_USER}
-      - DB_PASSWORD=${MYSQL_PASSWORD}
-      - DB_NAME=${MYSQL_DATABASE}
-      - HYPIXEL_API_KEY=${HYPIXEL_API_KEY}
+      DB_HOST: db
+      DB_USER: ${MYSQL_USER}
+      DB_PASSWORD: ${MYSQL_PASSWORD}
+      DB_NAME: ${MYSQL_DATABASE}
 
 volumes:
   db_data:

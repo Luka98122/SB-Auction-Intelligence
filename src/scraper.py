@@ -1,88 +1,94 @@
-import requests
-import mysql.connector
+"""Poll Hypixel's recently ended auctions and store every sale in MySQL."""
+
+import logging
 import os
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 
-# Handy one liner to check the highest buyers:
-# export $(grep -v '^#' .env | xargs) && docker exec -it skyblock_mysql mysql -u $MYSQL_USER -p$MYSQL_PASSWORD $MYSQL_DATABASE -e "SELECT buyer_uuid, COUNT(*) AS count FROM auctions GROUP BY buyer_uuid ORDER BY count DESC LIMIT 3;"
+import mysql.connector
+import requests
 
-#Check the number of auctions collected:
-# docker exec -it skyblock_mysql mysql -u luka_dev -p skyblock_data -e "SELECT COUNT(*) FROM auctions;"
+ENDED_URL = "https://api.hypixel.net/v2/skyblock/auctions_ended"
+POLL_SECONDS = 60  # how often Hypixel refreshes the endpoint
+RETRY_SECONDS = 10
 
-# --- Database Connection ---
-def get_db_connection():
+# Consecutive polls overlap, so ignore auctions that are already stored.
+INSERT = """
+INSERT IGNORE INTO auctions
+    (auction_uuid, seller_uuid, buyer_uuid, final_price, bin, end_time, item_bytes)
+VALUES (%s, %s, %s, %s, %s, %s, %s)
+"""
+
+log = logging.getLogger("scraper")
+
+
+def connect():
+    """Connect to MySQL, waiting for it to come up."""
     while True:
         try:
             return mysql.connector.connect(
                 host=os.getenv("DB_HOST", "db"),
                 user=os.getenv("DB_USER"),
                 password=os.getenv("DB_PASSWORD"),
-                database=os.getenv("DB_NAME")
+                database=os.getenv("DB_NAME"),
             )
-        except mysql.connector.Error as err:
-            print(f"Database not ready: {err}. Retrying in 5s...")
+        except mysql.connector.Error as error:
+            log.warning("Database not ready: %s. Retrying in 5s", error)
             time.sleep(5)
 
-# --- Main Polling Loop ---
-def run_scraper():
-    db = get_db_connection()
-    cursor = db.cursor()
-    ended_url = "https://api.hypixel.net/v2/skyblock/auctions_ended"
 
-    # INSERT IGNORE safely handles overlap between 60-second polling windows
-    insert_query = """
-    INSERT IGNORE INTO auctions (auction_uuid, seller_uuid, buyer_uuid, final_price, bin, end_time, item_bytes)
-    VALUES (%s, %s, %s, %s, %s, %s, %s);
-    """
+def fetch_sales(session) -> list[tuple]:
+    """Rows for every auction in the current window that found a buyer."""
+    response = session.get(ENDED_URL, timeout=10)
+    response.raise_for_status()
+    payload = response.json()
+    if not payload.get("success"):
+        raise ValueError(f"API reported failure: {payload.get('cause', 'no cause given')}")
+    return [
+        (
+            auction["auction_id"],
+            auction["seller"],
+            auction["buyer"],
+            auction["price"],
+            auction.get("bin", False),
+            datetime.fromtimestamp(auction["timestamp"] / 1000, timezone.utc).replace(tzinfo=None),
+            auction["item_bytes"],
+        )
+        for auction in payload.get("auctions", [])
+        if auction.get("buyer")
+    ]
 
-    print("SB-Auction-Intelligence: Raw ELT Pipeline Started.")
 
+def store(connection, rows: list[tuple]) -> int:
+    """Insert rows, reconnecting first if MySQL dropped the connection. Returns new rows."""
+    if not rows:
+        return 0
+    connection.ping(reconnect=True, attempts=5, delay=2)
+    cursor = connection.cursor()
+    try:
+        cursor.executemany(INSERT, rows)
+        connection.commit()
+        return cursor.rowcount
+    finally:
+        cursor.close()
+
+
+def main():
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    connection = connect()
+    session = requests.Session()
+    log.info("Scraper started")
     while True:
+        started = time.monotonic()
         try:
-            start_time = time.time()
-            response = requests.get(ended_url, timeout=10).json()
-            
-            if not response.get("success"):
-                print("API request failed, retrying...")
-                time.sleep(10)
-                continue
+            rows = fetch_sales(session)
+            log.info("%d sales seen, %d new", len(rows), store(connection, rows))
+            wait = POLL_SECONDS
+        except (requests.RequestException, mysql.connector.Error, ValueError, KeyError) as error:
+            log.error("Poll failed: %s. Retrying in %ds", error, RETRY_SECONDS)
+            wait = RETRY_SECONDS
+        time.sleep(max(0, wait - (time.monotonic() - started)))
 
-            ended_auctions = response.get("auctions", [])
-            data_tuples = []
-
-            for a in ended_auctions:
-                # We only care about items that actually sold
-                if 'buyer' not in a: 
-                    continue 
-                
-                end_dt = datetime.fromtimestamp(a['timestamp'] / 1000.0)
-                
-                data_tuples.append((
-                    a['auction_id'],
-                    a['seller'],
-                    a['buyer'],
-                    a['price'],
-                    a.get('bin', False),
-                    end_dt,
-                    a['item_bytes']  # Storing the raw Base64 payload directly
-                ))
-
-            if data_tuples:
-                # Batch insert for high-speed I/O
-                cursor.executemany(insert_query, data_tuples)
-                db.commit()
-
-            # The ended API updates roughly every 60 seconds.
-            elapsed = time.time() - start_time
-            sleep_time = max(0, 60 - elapsed)
-            
-            print(f"Logged {len(data_tuples)} raw sales. Sleeping for {round(sleep_time)}s...")
-            time.sleep(sleep_time)
-
-        except Exception as e:
-            print(f"Error in polling loop: {e}")
-            time.sleep(10)
 
 if __name__ == "__main__":
-    run_scraper()
+    main()

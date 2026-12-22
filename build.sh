@@ -1,8 +1,8 @@
 #!/bin/bash
+# Rebuild the scraper image and start the stack in the foreground.
+set -euo pipefail
+cd "$(dirname "$0")"
 
-# Stop any currently running containers
+[ -f .env ] || { echo "No .env file. Copy .env.example to .env and fill it in." >&2; exit 1; }
 docker compose down
-
-# Rebuild and start the services
-echo "Rebuilding and starting SB-Auction-Intelligence..."
 docker compose up --build
