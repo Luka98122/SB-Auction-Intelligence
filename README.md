@@ -124,11 +124,16 @@ helper/set-webhook.sh
 
 It posts at 08:00 UTC; set `RECAP_HOUR_UTC` to change that. To see one without posting it, run `docker compose exec recap python recap.py --print`.
 
+### Live status
+
+`curl localhost:7600` returns the scraper's status as JSON: health, sales per minute and per hour, missed minutes, the last day's totals and the latest sales. It has no login, so it only answers on the same machine.
+
 ## Project layout
 
 ```text
 src/scraper.py       Polls the API and stores sales in MySQL
 src/recap.py         Posts the daily Discord recap
+src/status.py        Serves live status as JSON
 src/sbai/
   nbt.py             Reads Minecraft's binary item format
   features.py        Turns an item into features

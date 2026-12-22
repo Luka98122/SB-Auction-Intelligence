@@ -66,5 +66,22 @@ services:
       DISCORD_WEBHOOK_URL: ${DISCORD_WEBHOOK_URL:-}
       RECAP_HOUR_UTC: ${RECAP_HOUR_UTC:-8}
 
+  # Live numbers as JSON, for a dashboard on this machine. It has no login, so keep it local.
+  status:
+    <<: *logging
+    mem_limit: 128m
+    image: sb-auction-intelligence-scraper
+    container_name: skyblock_status
+    restart: unless-stopped
+    command: ["python", "status.py"]
+    depends_on:
+      db:
+        condition: service_healthy
+      scraper:
+        condition: service_started
+    ports:
+      - "127.0.0.1:${STATUS_PORT:-7600}:7600"
+    environment: *app-environment
+
 volumes:
   db_data:

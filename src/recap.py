@@ -19,7 +19,7 @@ import requests
 from sbai.nbt import decode_item, strip_formatting
 from scraper import MIN_FREE_GB, connect
 
-GREEN, AMBER, RED = 0x57A55A, 0xE0A030, 0xD04A3C
+COLORS = {"ok": 0x57A55A, "warn": 0xE0A030, "down": 0xD04A3C}
 log = logging.getLogger("recap")
 
 
@@ -39,7 +39,7 @@ def item_kind(item: dict) -> str:
 
 
 def gather(connection, now: datetime) -> dict:
-    """Numbers for the 24 hours up to `now`."""
+    """Numbers for the 24 hours up to `now`, without decoding every item."""
     start, before = now - timedelta(days=1), now - timedelta(days=2)
     cursor = connection.cursor()
 
@@ -60,14 +60,6 @@ def gather(connection, now: datetime) -> dict:
         price, blob = one(f"SELECT final_price, item_bytes {window} ORDER BY final_price DESC LIMIT 1", start, now)
         biggest = strip_formatting(decode_item(blob)["tag"]["display"]["Name"]), price
 
-    kinds = Counter()
-    cursor.execute(f"SELECT item_bytes {window}", (start, now))
-    for (blob,) in cursor:  # streamed, not loaded at once
-        try:
-            kinds[item_kind(decode_item(blob))] += 1
-        except (ValueError, KeyError, IndexError, OSError, EOFError):
-            kinds["(unreadable)"] += 1
-
     cursor.execute("SET SESSION information_schema_stats_expiry = 0")
     size = one("SELECT SUM(data_length + index_length) FROM information_schema.tables "
                "WHERE table_schema = DATABASE()")[0]
@@ -78,33 +70,59 @@ def gather(connection, now: datetime) -> dict:
     return {
         "sales": sales, "volume": int(volume), "buyers": buyers, "sellers": sellers, "bids": int(bids),
         "total": total, "first": first, "last": last, "median": median, "biggest": biggest,
-        "kinds": kinds.most_common(5), "size": int(size or 0), "free": shutil.disk_usage("/").free,
+        "size": int(size or 0), "free": shutil.disk_usage("/").free,
         "batches": batches, "expected": max(1, round((now - since).total_seconds() / 60)),
         # Yesterday is only comparable if it was scraped in full.
         "previous": previous if first_batch and first_batch <= before else None,
     }
 
 
+def most_sold(connection, now: datetime) -> list[tuple[str, int]]:
+    """The five most sold kinds of item in the 24 hours up to `now`."""
+    kinds = Counter()
+    cursor = connection.cursor()
+    cursor.execute("SELECT item_bytes FROM auctions WHERE end_time > %s AND end_time <= %s",
+                   (now - timedelta(days=1), now))
+    for (blob,) in cursor:  # streamed, not loaded at once
+        try:
+            kinds[item_kind(decode_item(blob))] += 1
+        except (ValueError, KeyError, IndexError, OSError, EOFError):
+            kinds["(unreadable)"] += 1
+    cursor.close()
+    return kinds.most_common(5)
+
+
+def health(stats: dict, now: datetime) -> tuple[str, str]:
+    """("ok" | "warn" | "down", what to say about it)."""
+    silent = (now - stats["last"]).total_seconds() / 60 if stats["last"] else None
+    if stats["free"] <= MIN_FREE_GB * 1e9:
+        return "down", "Paused: the disk is nearly full"
+    if silent is None:
+        return "down", "Down: no sales yet"
+    if silent > 10:
+        return "down", f"Down: last sale was {silent:,.0f} minutes ago"
+    if stats["batches"] / stats["expected"] < 0.98:
+        return "warn", "Running, with gaps"
+    return "ok", "Running"
+
+
+def days_of_room(stats: dict) -> float | None:
+    """Days until the disk limit, at the current rate."""
+    room = stats["free"] - MIN_FREE_GB * 1e9
+    if room <= 0 or not stats["total"] or not stats["sales"]:
+        return None
+    return room / (stats["size"] / stats["total"] * stats["sales"])
+
+
 def compose(stats: dict, now: datetime) -> dict:
     """The Discord message for `stats`."""
+    level, status = health(stats, now)
     coverage = min(1, stats["batches"] / stats["expected"])
-    silent = (now - stats["last"]).total_seconds() / 60 if stats["last"] else None
-    room = stats["free"] - MIN_FREE_GB * 1e9
-    if room <= 0:
-        color, status = RED, "Paused: the disk is nearly full"
-    elif silent is None or silent > 10:
-        color, status = RED, "Down: no sales yet" if silent is None else f"Down: last sale was {silent:,.0f} minutes ago"
-    elif coverage < 0.98:
-        color, status = AMBER, "Running, with gaps"
-    else:
-        color, status = GREEN, "Running"
-
     scraped = f"**{stats['sales']:,}**"
     if stats["previous"]:
         scraped += f" ({stats['sales'] / stats['previous'] - 1:+.0%} on the day before)"
     disk = f"{stats['size'] / 1e9:.2f} GB used"
-    if stats["total"] and stats["sales"] and room > 0:
-        days = room / (stats["size"] / stats["total"] * stats["sales"])
+    if days := days_of_room(stats):
         disk += f", room for about {days:,.0f} more days" if days < 1000 else ", years of room left"
     fields = [
         ("Status", status, True),
@@ -126,7 +144,7 @@ def compose(stats: dict, now: datetime) -> dict:
     return {
         "allowed_mentions": {"parse": []},
         "embeds": [{
-            "title": "SkyBlock scraper: last 24 hours", "color": color,
+            "title": "SkyBlock scraper: last 24 hours", "color": COLORS[level],
             "fields": [{"name": n, "value": str(v)[:1024], "inline": i} for n, v, i in fields],
             "timestamp": now.replace(tzinfo=timezone.utc).isoformat(),
         }],
@@ -147,7 +165,7 @@ def build() -> dict:
     now = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
     connection = connect()
     try:
-        return compose(gather(connection, now), now)
+        return compose(gather(connection, now) | {"kinds": most_sold(connection, now)}, now)
     finally:
         connection.close()
 
