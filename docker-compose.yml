@@ -1,6 +1,15 @@
+x-logging: &logging
+  logging:
+    driver: json-file
+    options: { max-size: 10m, max-file: "3" }
+
 services:
   db:
+    <<: *logging
     image: mysql:8.0
+    # No binary log: nothing replicates from here, and it would double the disk use.
+    command: ["--skip-log-bin", "--performance-schema=OFF"]
+    mem_limit: 700m
     container_name: skyblock_mysql
     restart: unless-stopped
     environment:
@@ -10,7 +19,7 @@ services:
       MYSQL_PASSWORD: ${MYSQL_PASSWORD}
     ports:
       # Local only by default. Set DB_BIND=0.0.0.0 in .env to reach it from another machine.
-      - "${DB_BIND:-127.0.0.1}:3306:3306"
+      - "${DB_BIND:-127.0.0.1}:${DB_PORT:-3306}:3306"
     volumes:
       - db_data:/var/lib/mysql
       # Runs once, when the volume is first created.
@@ -23,6 +32,8 @@ services:
       retries: 30
 
   scraper:
+    <<: *logging
+    mem_limit: 128m
     build: .
     image: sb-auction-intelligence-scraper
     container_name: skyblock_python_scraper
@@ -30,11 +41,30 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    environment:
+    environment: &app-environment
       DB_HOST: db
       DB_USER: ${MYSQL_USER}
       DB_PASSWORD: ${MYSQL_PASSWORD}
       DB_NAME: ${MYSQL_DATABASE}
+      MIN_FREE_GB: ${MIN_FREE_GB:-20}
+
+  # Posts a daily summary to Discord. Does nothing until DISCORD_WEBHOOK_URL is set.
+  recap:
+    <<: *logging
+    mem_limit: 256m
+    image: sb-auction-intelligence-scraper
+    container_name: skyblock_recap
+    restart: unless-stopped
+    command: ["python", "recap.py"]
+    depends_on:
+      db:
+        condition: service_healthy
+      scraper:
+        condition: service_started
+    environment:
+      <<: *app-environment
+      DISCORD_WEBHOOK_URL: ${DISCORD_WEBHOOK_URL:-}
+      RECAP_HOUR_UTC: ${RECAP_HOUR_UTC:-8}
 
 volumes:
   db_data:

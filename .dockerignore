@@ -1,3 +1,6 @@
 *
 !requirements.txt
 !src/scraper.py
+!src/recap.py
+!src/sbai/__init__.py
+!src/sbai/nbt.py

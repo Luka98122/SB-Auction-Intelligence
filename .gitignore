@@ -9,3 +9,4 @@ nohup.out
 data
 models
 db_export
+.env.new

@@ -2,6 +2,7 @@
 
 import logging
 import os
+import shutil
 import time
 from datetime import datetime, timezone
 
@@ -9,14 +10,26 @@ import mysql.connector
 import requests
 
 ENDED_URL = "https://api.hypixel.net/v2/skyblock/auctions_ended"
-POLL_SECONDS = 60  # how often Hypixel refreshes the endpoint
-RETRY_SECONDS = 10
+# Hypixel publishes a new batch every minute and drops the old one. Batches do not overlap,
+# so a batch that is not fetched during its minute is lost.
+BATCH_SECONDS = 60
+PUBLISH_DELAY = 10  # a batch usually appears about this long after its timestamp
+RETRY_SECONDS = 5
 
-# Consecutive polls overlap, so ignore auctions that are already stored.
+# Stop collecting before the disk fills up, for the sake of whatever else runs on the machine.
+MIN_FREE_GB = float(os.getenv("MIN_FREE_GB", "20"))
+
 INSERT = """
 INSERT IGNORE INTO auctions
     (auction_uuid, seller_uuid, buyer_uuid, final_price, bin, end_time, item_bytes)
 VALUES (%s, %s, %s, %s, %s, %s, %s)
+"""
+# One row per batch fetched, which makes missed minutes visible.
+CREATE_BATCHES = """
+CREATE TABLE IF NOT EXISTS batches (
+    published DATETIME PRIMARY KEY,
+    sales INT NOT NULL
+)
 """
 
 log = logging.getLogger("scraper")
@@ -37,57 +50,79 @@ def connect():
             time.sleep(5)
 
 
-def fetch_sales(session) -> list[tuple]:
-    """Rows for every auction in the current window that found a buyer."""
+def utc(milliseconds: int) -> datetime:
+    return datetime.fromtimestamp(milliseconds / 1000, timezone.utc).replace(tzinfo=None, microsecond=0)
+
+
+def fetch_batch(session) -> tuple[int, list[tuple]]:
+    """When the current batch was published (ms), and a row per auction that found a buyer."""
     response = session.get(ENDED_URL, timeout=10)
     response.raise_for_status()
     payload = response.json()
     if not payload.get("success"):
         raise ValueError(f"API reported failure: {payload.get('cause', 'no cause given')}")
-    return [
+    rows = [
         (
             auction["auction_id"],
             auction["seller"],
             auction["buyer"],
             auction["price"],
             auction.get("bin", False),
-            datetime.fromtimestamp(auction["timestamp"] / 1000, timezone.utc).replace(tzinfo=None),
+            utc(auction["timestamp"]),
             auction["item_bytes"],
         )
         for auction in payload.get("auctions", [])
         if auction.get("buyer")
     ]
+    return payload["lastUpdated"], rows
 
 
-def store(connection, rows: list[tuple]) -> int:
-    """Insert rows, reconnecting first if MySQL dropped the connection. Returns new rows."""
-    if not rows:
-        return 0
+def store(connection, published: int, rows: list[tuple]):
+    """Save one batch, reconnecting first if MySQL dropped the connection."""
     connection.ping(reconnect=True, attempts=5, delay=2)
     cursor = connection.cursor()
     try:
-        cursor.executemany(INSERT, rows)
+        if rows:
+            cursor.executemany(INSERT, rows)
+        cursor.execute("INSERT IGNORE INTO batches VALUES (%s, %s)", (utc(published), len(rows)))
         connection.commit()
-        return cursor.rowcount
     finally:
         cursor.close()
+
+
+def seconds_until_next(published: int, now: float) -> float:
+    """How long to wait for the batch after the one published at `published` (ms)."""
+    due = published / 1000 + BATCH_SECONDS + PUBLISH_DELAY
+    return min(max(due - now, RETRY_SECONDS), BATCH_SECONDS)
 
 
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     connection = connect()
+    cursor = connection.cursor()
+    cursor.execute(CREATE_BATCHES)
+    cursor.close()
     session = requests.Session()
+    last = None
     log.info("Scraper started")
     while True:
-        started = time.monotonic()
+        wait = RETRY_SECONDS
         try:
-            rows = fetch_sales(session)
-            log.info("%d sales seen, %d new", len(rows), store(connection, rows))
-            wait = POLL_SECONDS
+            free_gb = shutil.disk_usage("/").free / 1e9
+            if free_gb < MIN_FREE_GB:
+                log.error("Paused: %.1f GB of disk left, below the %.0f GB limit", free_gb, MIN_FREE_GB)
+                time.sleep(BATCH_SECONDS)
+                continue
+            published, rows = fetch_batch(session)
+            if published != last:
+                store(connection, published, rows)
+                missed = round((published - last) / 1000 / BATCH_SECONDS) - 1 if last else 0
+                log.info("Stored %d sales%s", len(rows), f", {missed} batches missed before this" if missed > 0 else "")
+                last = published
+                wait = seconds_until_next(published, time.time())
         except (requests.RequestException, mysql.connector.Error, ValueError, KeyError) as error:
-            log.error("Poll failed: %s. Retrying in %ds", error, RETRY_SECONDS)
-            wait = RETRY_SECONDS
-        time.sleep(max(0, wait - (time.monotonic() - started)))
+            log.error("Poll failed: %s. Retrying in %ds", error, wait)
+        time.sleep(wait)
 
 
 if __name__ == "__main__":

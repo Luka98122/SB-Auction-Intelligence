@@ -30,13 +30,23 @@ def test_scraper_keeps_sold_auctions_in_utc():
     sold = {"auction_id": "a", "seller": "s", "buyer": "b", "price": 5, "bin": True,
             "timestamp": 1777584000000, "item_bytes": "x"}
     unsold = {k: v for k, v in sold.items() if k != "buyer"}
-    rows = scraper.fetch_sales(FakeSession({"success": True, "auctions": [sold, unsold]}))
+    payload = {"success": True, "lastUpdated": 1777584060000, "auctions": [sold, unsold]}
+    published, rows = scraper.fetch_batch(FakeSession(payload))
+    assert published == 1777584060000
     assert rows == [("a", "s", "b", 5, True, datetime(2026, 4, 30, 21, 20), "x")]
 
 
 def test_scraper_raises_when_the_api_fails():
     with pytest.raises(ValueError, match="Throttled"):
-        scraper.fetch_sales(FakeSession({"success": False, "cause": "Throttled"}))
+        scraper.fetch_batch(FakeSession({"success": False, "cause": "Throttled"}))
+
+
+def test_scraper_polls_once_per_batch_whatever_the_drift():
+    published = 1_000_000_000
+    assert scraper.seconds_until_next(published, 1_000_000 + 12) == 58
+    assert scraper.seconds_until_next(published, 1_000_000 + 69) == scraper.RETRY_SECONDS
+    assert scraper.seconds_until_next(published, 1_000_000 + 500) == scraper.RETRY_SECONDS
+    assert scraper.seconds_until_next(published, 1_000_000 - 500) == scraper.BATCH_SECONDS  # clock is off
 
 
 class FakeCursor:

@@ -6,6 +6,7 @@ ENV PYTHONUNBUFFERED=1
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY src/scraper.py .
+COPY src/scraper.py src/recap.py ./
+COPY src/sbai/__init__.py src/sbai/nbt.py sbai/
 
 CMD ["python", "scraper.py"]
