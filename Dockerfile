@@ -1,17 +1,12 @@
-# Use an official, lightweight Python image
 FROM python:3.11-slim
 
-# Set the working directory inside the container
+# Without this, logs stay in a buffer and `docker logs` looks empty.
+ENV PYTHONUNBUFFERED=1
+
 WORKDIR /app
-
-# Copy the requirements file into the container
 COPY requirements.txt .
-
-# Install the Python dependencies
 RUN pip install --no-cache-dir -r requirements.txt
+COPY src/scraper.py src/recap.py src/status.py ./
+COPY src/sbai/__init__.py src/sbai/nbt.py sbai/
 
-# Copy the rest of your code into the container
-COPY src/scraper.py .
-
-# Command to run your scraper
 CMD ["python", "scraper.py"]
