@@ -57,7 +57,9 @@ def gather(connection, now: datetime) -> dict:
     median = biggest = None
     if sales:
         median = one(f"SELECT final_price {window} ORDER BY final_price LIMIT 1 OFFSET {sales // 2}", start, now)[0]
-        price, blob = one(f"SELECT final_price, item_bytes {window} ORDER BY final_price DESC LIMIT 1", start, now)
+        # Find the sale first: sorting with the items attached reads every one of them from disk.
+        uuid, price = one(f"SELECT auction_uuid, final_price {window} ORDER BY final_price DESC LIMIT 1", start, now)
+        blob = one("SELECT item_bytes FROM auctions WHERE auction_uuid = %s", uuid)[0]
         biggest = strip_formatting(decode_item(blob)["tag"]["display"]["Name"]), price
 
     cursor.execute("SET SESSION information_schema_stats_expiry = 0")
